@@ -274,3 +274,125 @@ def test_vercel_serverless_rehydrates_signed_token_user(client, monkeypatch):
     dash_res = test_client.get("/api/dashboard", headers=headers)
     assert dash_res.status_code == 200
     assert dash_res.json()["student_name"] == "Cold Start Student"
+
+
+def test_teacher_student_performances_and_add_generate_questions(client):
+    test_client, SessionFactory = client
+
+    # Student takes a topic diagnostic quiz so test history exists
+    s_login = test_client.post(
+        "/api/auth/login",
+        json={"email": "student@personalos.edu", "password": "student123"},
+    )
+    s_headers = _auth_header(s_login.json()["access_token"])
+
+    # Student cannot access teacher student performance or question creation endpoints
+    assert test_client.get("/api/teacher/students", headers=s_headers).status_code == 403
+    assert test_client.post(
+        "/api/teacher/questions/generate",
+        headers=s_headers,
+        json={"outcome_id": 1, "count": 1},
+    ).status_code == 403
+
+    quiz = test_client.get("/api/assessments/quiz?assessment_type=diagnostic", headers=s_headers).json()
+    with SessionFactory() as db:
+        q_map = {q.id: q for q in db.scalars(select(Question)).all()}
+        first_outcome = db.scalars(select(LearningOutcome).order_by(LearningOutcome.id)).first()
+
+    answers = [{"question_id": q["id"], "selected_option": q_map[q["id"]].correct_option} for q in quiz["questions"]]
+    submit_res = test_client.post(
+        "/api/assessments/submit",
+        headers=s_headers,
+        json={"subject_id": quiz["subject_id"], "assessment_type": "diagnostic", "answers": answers},
+    )
+    assert submit_res.status_code == 201
+
+    # Teacher inspects student performances
+    t_login = test_client.post(
+        "/api/auth/login",
+        json={"email": "teacher@personalos.edu", "password": "teacher123"},
+    )
+    t_headers = _auth_header(t_login.json()["access_token"])
+
+    students_res = test_client.get("/api/teacher/students", headers=t_headers)
+    assert students_res.status_code == 200
+    students_data = students_res.json()
+    assert len(students_data) >= 1
+    aarav = next(s for s in students_data if s["student_email"] == "student@personalos.edu")
+    assert aarav["student_name"] == "Aarav Sharma"
+    assert aarav["assessments_count"] == 1
+    assert aarav["latest_score_percent"] == 100.0
+    assert aarav["average_score_percent"] == 100.0
+    assert aarav["strong_count"] == 8
+    assert len(aarav["assessments"]) == 1
+
+    # Teacher manually adds a new question (and invalid correct_option is rejected)
+    bad_add = test_client.post(
+        "/api/teacher/questions",
+        headers=t_headers,
+        json={
+            "outcome_id": first_outcome.id,
+            "question_text": "Evaluate: 2 + 3 × 4",
+            "options": ["14", "20", "10", "12"],
+            "correct_option": "99",
+        },
+    )
+    assert bad_add.status_code == 400
+
+    add_res = test_client.post(
+        "/api/teacher/questions",
+        headers=t_headers,
+        json={
+            "outcome_id": first_outcome.id,
+            "question_text": "Evaluate: 2 + 3 × 4",
+            "options": ["20", "14", "10", "12"],
+            "correct_option": "14",
+            "explanation": "Multiply first: 3 × 4 = 12, then 2 + 12 = 14.",
+            "difficulty": "foundational",
+            "is_follow_up": False,
+        },
+    )
+    assert add_res.status_code == 201
+    created_q = add_res.json()
+    assert created_q["outcome_id"] == first_outcome.id
+    assert created_q["correct_option"] == "14"
+
+    # Teacher generates 3 fresh questions for the outcome and saves the first draft
+    gen_res = test_client.post(
+        "/api/teacher/questions/generate",
+        headers=t_headers,
+        json={
+            "outcome_id": first_outcome.id,
+            "count": 3,
+            "difficulty": "intermediate",
+            "is_follow_up": True,
+            "use_ai": False,
+        },
+    )
+    assert gen_res.status_code == 200
+    drafts = gen_res.json()
+    assert len(drafts) == 3
+    for d in drafts:
+        assert len(d["options"]) == 4
+        assert len(set(d["options"])) == 4
+        assert d["correct_option"] in d["options"]
+        assert d["generator_source"] == "algebra_engine"
+
+    save_gen = test_client.post(
+        "/api/teacher/questions",
+        headers=t_headers,
+        json={
+            "outcome_id": drafts[0]["outcome_id"],
+            "question_text": drafts[0]["question_text"],
+            "options": drafts[0]["options"],
+            "correct_option": drafts[0]["correct_option"],
+            "explanation": drafts[0]["explanation"],
+            "difficulty": drafts[0]["difficulty"],
+            "is_follow_up": drafts[0]["is_follow_up"],
+        },
+    )
+    assert save_gen.status_code == 201
+
+    # Verify newly added diagnostic question appears in student diagnostic quiz
+    updated_quiz = test_client.get("/api/assessments/quiz?assessment_type=diagnostic", headers=s_headers).json()
+    assert any(q["question_text"] == "Evaluate: 2 + 3 × 4" for q in updated_quiz["questions"])

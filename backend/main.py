@@ -49,6 +49,7 @@ from backend.schemas import (
     AssessmentSubmitRequest,
     AuthResponse,
     DashboardOut,
+    GeneratedQuestionDraftOut,
     LearningPathOut,
     LoginRequest,
     OutcomeGapItemOut,
@@ -64,11 +65,16 @@ from backend.schemas import (
     SubjectOut,
     TeacherOutcomeDifficultyOut,
     TeacherOverviewOut,
+    TeacherQuestionCreateRequest,
+    TeacherQuestionGenerateRequest,
     TeacherQuestionReviewOut,
     TeacherResourceOut,
+    TeacherStudentPerformanceOut,
+    TeacherStudentTestOut,
     TopicOut,
     UserOut,
 )
+from backend.question_generator import generate_questions_for_outcome
 from backend.seed import seed_database
 
 
@@ -767,6 +773,155 @@ def teacher_overview(
         flagged_questions=latest_flagged,
         outcome_difficulties=difficulties,
     )
+
+
+@app.get("/api/teacher/students", response_model=list[TeacherStudentPerformanceOut])
+def teacher_list_students_performance(
+    _teacher: User = Depends(require_teacher),
+    db: Session = Depends(get_db),
+) -> list[TeacherStudentPerformanceOut]:
+    students = db.scalars(
+        select(User)
+        .where(User.role == "student")
+        .options(selectinload(User.assessments), selectinload(User.progress_records))
+        .order_by(User.name.asc(), User.id.asc())
+    ).all()
+    topics = {t.id: t.name for t in db.scalars(select(Topic)).all()}
+
+    results: list[TeacherStudentPerformanceOut] = []
+    for student in students:
+        ordered_tests = sorted(student.assessments, key=lambda a: (a.created_at, a.id))
+        tests_out = [
+            TeacherStudentTestOut(
+                id=a.id,
+                assessment_type=a.assessment_type,
+                topic_name=topics.get(a.topic_id, "Full Subject") if a.topic_id else "Full Subject",
+                score_percent=a.score_percent,
+                correct_count=a.correct_count,
+                total_questions=a.total_questions,
+                created_at=a.created_at,
+            )
+            for a in ordered_tests
+        ]
+        latest_score = tests_out[-1].score_percent if tests_out else None
+        avg_score = round(sum(t.score_percent for t in tests_out) / len(tests_out), 1) if tests_out else None
+
+        strong_cnt = sum(1 for p in student.progress_records if p.mastery_status == "strong")
+        improve_cnt = sum(1 for p in student.progress_records if p.mastery_status == "needs_improvement")
+        gap_cnt = sum(1 for p in student.progress_records if p.mastery_status == "not_understood")
+
+        results.append(
+            TeacherStudentPerformanceOut(
+                student_id=student.id,
+                student_name=student.name,
+                student_email=student.email,
+                assessments_count=len(tests_out),
+                latest_score_percent=latest_score,
+                average_score_percent=avg_score,
+                strong_count=strong_cnt,
+                needs_improvement_count=improve_cnt,
+                not_understood_count=gap_cnt,
+                assessments=tests_out,
+            )
+        )
+    return results
+
+
+@app.post("/api/teacher/questions", response_model=TeacherQuestionReviewOut, status_code=status.HTTP_201_CREATED)
+def teacher_create_question(
+    payload: TeacherQuestionCreateRequest,
+    _teacher: User = Depends(require_teacher),
+    db: Session = Depends(get_db),
+) -> TeacherQuestionReviewOut:
+    outcome = db.scalar(
+        select(LearningOutcome)
+        .options(selectinload(LearningOutcome.topic))
+        .where(LearningOutcome.id == payload.outcome_id)
+    )
+    if not outcome:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Learning outcome not found")
+
+    cleaned_options = [opt.strip() for opt in payload.options if opt.strip()]
+    if len(cleaned_options) < 2 or len(set(cleaned_options)) != len(cleaned_options):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Provide at least 2 distinct non-empty answer options",
+        )
+
+    correct = payload.correct_option.strip()
+    if correct not in cleaned_options:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Correct option must match one of the provided options",
+        )
+
+    question = Question(
+        outcome_id=outcome.id,
+        question_text=payload.question_text.strip(),
+        options_json=json.dumps(cleaned_options),
+        correct_option=correct,
+        explanation=payload.explanation.strip(),
+        difficulty=payload.difficulty,
+        is_follow_up=payload.is_follow_up,
+    )
+    db.add(question)
+    db.commit()
+    db.refresh(question)
+
+    return TeacherQuestionReviewOut(
+        id=question.id,
+        question_text=question.question_text,
+        options=cleaned_options,
+        correct_option=question.correct_option,
+        difficulty=question.difficulty,
+        is_follow_up=question.is_follow_up,
+        outcome_id=outcome.id,
+        outcome_code=outcome.code,
+        outcome_title=outcome.title,
+        topic_name=outcome.topic.name,
+        latest_review_status=None,
+        latest_review_feedback=None,
+    )
+
+
+@app.post("/api/teacher/questions/generate", response_model=list[GeneratedQuestionDraftOut])
+def teacher_generate_questions(
+    payload: TeacherQuestionGenerateRequest,
+    _teacher: User = Depends(require_teacher),
+    db: Session = Depends(get_db),
+) -> list[GeneratedQuestionDraftOut]:
+    outcome = db.get(LearningOutcome, payload.outcome_id)
+    if not outcome:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Learning outcome not found")
+
+    existing_texts = set(
+        db.scalars(select(Question.question_text).where(Question.outcome_id == outcome.id)).all()
+    )
+    drafts = generate_questions_for_outcome(
+        outcome_code=outcome.code,
+        outcome_title=outcome.title,
+        outcome_description=outcome.description,
+        count=payload.count,
+        difficulty=payload.difficulty,
+        is_follow_up=payload.is_follow_up,
+        use_ai=payload.use_ai,
+        existing_texts=existing_texts,
+    )
+    return [
+        GeneratedQuestionDraftOut(
+            outcome_id=outcome.id,
+            outcome_code=outcome.code,
+            outcome_title=outcome.title,
+            question_text=item["question_text"],
+            options=item["options"],
+            correct_option=item["correct_option"],
+            explanation=item["explanation"],
+            difficulty=payload.difficulty,
+            is_follow_up=payload.is_follow_up,
+            generator_source=item["generator_source"],
+        )
+        for item in drafts
+    ]
 
 
 @app.get("/api/teacher/questions", response_model=list[TeacherQuestionReviewOut])

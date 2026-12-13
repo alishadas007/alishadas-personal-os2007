@@ -265,3 +265,57 @@ class TeacherOverviewOut(BaseModel):
     pending_resources: int
     flagged_questions: int
     outcome_difficulties: list[TeacherOutcomeDifficultyOut]
+
+
+class TeacherStudentTestOut(BaseModel):
+    id: int
+    assessment_type: str
+    topic_name: str
+    score_percent: float
+    correct_count: int
+    total_questions: int
+    created_at: datetime
+
+
+class TeacherStudentPerformanceOut(BaseModel):
+    student_id: int
+    student_name: str
+    student_email: str
+    assessments_count: int
+    latest_score_percent: float | None
+    average_score_percent: float | None
+    strong_count: int
+    needs_improvement_count: int
+    not_understood_count: int
+    assessments: list[TeacherStudentTestOut]
+
+
+class TeacherQuestionCreateRequest(BaseModel):
+    outcome_id: int
+    question_text: str = Field(min_length=5, max_length=1000)
+    options: list[str] = Field(min_length=2, max_length=6)
+    correct_option: str = Field(min_length=1, max_length=255)
+    explanation: str = ""
+    difficulty: Literal["foundational", "intermediate", "advanced"] = "foundational"
+    is_follow_up: bool = False
+
+
+class TeacherQuestionGenerateRequest(BaseModel):
+    outcome_id: int
+    count: int = Field(default=2, ge=1, le=5)
+    difficulty: Literal["foundational", "intermediate", "advanced"] = "foundational"
+    is_follow_up: bool = False
+    use_ai: bool = True
+
+
+class GeneratedQuestionDraftOut(BaseModel):
+    outcome_id: int
+    outcome_code: str
+    outcome_title: str
+    question_text: str
+    options: list[str]
+    correct_option: str
+    explanation: str
+    difficulty: str
+    is_follow_up: bool
+    generator_source: str

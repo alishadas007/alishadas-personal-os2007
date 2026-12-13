@@ -934,24 +934,48 @@ function StudentWorkspace({ token, user, onUnauthorized }) {
 function TeacherWorkspace({ token, onUnauthorized }) {
   const [tab, setTab] = useState("overview");
   const [overview, setOverview] = useState(null);
+  const [students, setStudents] = useState([]);
+  const [expandedStudentId, setExpandedStudentId] = useState(null);
   const [questions, setQuestions] = useState([]);
   const [resources, setResources] = useState([]);
   const [outcomes, setOutcomes] = useState([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [resourceNotes, setResourceNotes] = useState({});
   const [questionDrafts, setQuestionDrafts] = useState({});
+
+  // Add-question form state
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newOutcomeId, setNewOutcomeId] = useState("");
+  const [newQuestionText, setNewQuestionText] = useState("");
+  const [newOptions, setNewOptions] = useState(["", "", "", ""]);
+  const [newCorrectIdx, setNewCorrectIdx] = useState(0);
+  const [newExplanation, setNewExplanation] = useState("");
+  const [newDifficulty, setNewDifficulty] = useState("foundational");
+  const [newIsFollowUp, setNewIsFollowUp] = useState(false);
+
+  // Generate-questions state
+  const [showGenerator, setShowGenerator] = useState(false);
+  const [genOutcomeId, setGenOutcomeId] = useState("");
+  const [genCount, setGenCount] = useState(2);
+  const [genDifficulty, setGenDifficulty] = useState("foundational");
+  const [genIsFollowUp, setGenIsFollowUp] = useState(false);
+  const [generatedDrafts, setGeneratedDrafts] = useState([]);
+  const [busyAction, setBusyAction] = useState(false);
+
   const [banner, setBanner] = useState("");
   const [error, setError] = useState("");
 
   const loadTeacherData = useCallback(async () => {
     try {
-      const [ov, qs, rs, subs] = await Promise.all([
+      const [ov, stList, qs, rs, subs] = await Promise.all([
         apiFetch("/api/teacher/overview", {}, token),
+        apiFetch("/api/teacher/students", {}, token),
         apiFetch("/api/teacher/questions", {}, token),
         apiFetch("/api/teacher/resources", {}, token),
         apiFetch("/api/subjects", {}, token),
       ]);
       setOverview(ov);
+      setStudents(stList);
       setQuestions(qs);
       setResources(rs);
       const flatOutcomes = [];
@@ -961,6 +985,10 @@ function TeacherWorkspace({ token, onUnauthorized }) {
         }
       }
       setOutcomes(flatOutcomes);
+      if (flatOutcomes.length > 0) {
+        setNewOutcomeId((prev) => prev || String(flatOutcomes[0].id));
+        setGenOutcomeId((prev) => prev || String(flatOutcomes[0].id));
+      }
     } catch (err) {
       if (err.status === 401 && onUnauthorized) {
         onUnauthorized();
@@ -1019,6 +1047,148 @@ function TeacherWorkspace({ token, onUnauthorized }) {
     }
   }
 
+  async function handleCreateQuestion(e) {
+    e.preventDefault();
+    setError("");
+    setBanner("");
+    const trimmedOpts = newOptions.map((o) => o.trim()).filter(Boolean);
+    const chosenCorrect = (newOptions[newCorrectIdx] || "").trim();
+    if (trimmedOpts.length < 2) {
+      setError("Please fill in at least 2 distinct answer options.");
+      return;
+    }
+    if (!chosenCorrect) {
+      setError("The selected correct answer option cannot be empty.");
+      return;
+    }
+    setBusyAction(true);
+    try {
+      const created = await apiFetch(
+        "/api/teacher/questions",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            outcome_id: Number(newOutcomeId),
+            question_text: newQuestionText,
+            options: trimmedOpts,
+            correct_option: chosenCorrect,
+            explanation: newExplanation,
+            difficulty: newDifficulty,
+            is_follow_up: newIsFollowUp,
+          }),
+        },
+        token
+      );
+      setBanner(`Added Question #${created.id} to ${created.outcome_code}.`);
+      setNewQuestionText("");
+      setNewOptions(["", "", "", ""]);
+      setNewCorrectIdx(0);
+      setNewExplanation("");
+      setShowAddForm(false);
+      await loadTeacherData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleGenerateQuestions(e) {
+    e.preventDefault();
+    setError("");
+    setBanner("");
+    setBusyAction(true);
+    try {
+      const drafts = await apiFetch(
+        "/api/teacher/questions/generate",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            outcome_id: Number(genOutcomeId),
+            count: Number(genCount),
+            difficulty: genDifficulty,
+            is_follow_up: genIsFollowUp,
+            use_ai: true,
+          }),
+        },
+        token
+      );
+      setGeneratedDrafts(drafts);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleSaveGeneratedDraft(draftIdx) {
+    const draft = generatedDrafts[draftIdx];
+    if (!draft) return;
+    setError("");
+    setBanner("");
+    setBusyAction(true);
+    try {
+      const created = await apiFetch(
+        "/api/teacher/questions",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            outcome_id: draft.outcome_id,
+            question_text: draft.question_text,
+            options: draft.options,
+            correct_option: draft.correct_option,
+            explanation: draft.explanation,
+            difficulty: draft.difficulty,
+            is_follow_up: draft.is_follow_up,
+          }),
+        },
+        token
+      );
+      setGeneratedDrafts((prev) => prev.filter((_, i) => i !== draftIdx));
+      setBanner(`Saved generated Question #${created.id} to ${created.outcome_code}.`);
+      await loadTeacherData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
+  async function handleSaveAllGenerated() {
+    if (generatedDrafts.length === 0) return;
+    setError("");
+    setBanner("");
+    setBusyAction(true);
+    try {
+      for (const draft of generatedDrafts) {
+        await apiFetch(
+          "/api/teacher/questions",
+          {
+            method: "POST",
+            body: JSON.stringify({
+              outcome_id: draft.outcome_id,
+              question_text: draft.question_text,
+              options: draft.options,
+              correct_option: draft.correct_option,
+              explanation: draft.explanation,
+              difficulty: draft.difficulty,
+              is_follow_up: draft.is_follow_up,
+            }),
+          },
+          token
+        );
+      }
+      const savedCount = generatedDrafts.length;
+      setGeneratedDrafts([]);
+      setBanner(`Saved ${savedCount} generated question(s) to the question bank.`);
+      await loadTeacherData();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusyAction(false);
+    }
+  }
+
   const filteredResources = useMemo(() => {
     if (statusFilter === "all") return resources;
     return resources.filter((r) => r.review_status === statusFilter);
@@ -1028,14 +1198,17 @@ function TeacherWorkspace({ token, onUnauthorized }) {
     <div class="stack">
       <div class="nav-tabs">
         <button class=${`nav-btn ${tab === "overview" ? "active" : ""}`} onClick=${() => setTab("overview")}>
-          Student Difficulties & Overview
+          Overview & Concept Gaps
+        </button>
+        <button class=${`nav-btn ${tab === "students" ? "active" : ""}`} onClick=${() => setTab("students")}>
+          Student Performances (${students.length})
+        </button>
+        <button class=${`nav-btn ${tab === "mappings" ? "active" : ""}`} onClick=${() => setTab("mappings")}>
+          Questions & Generator (${questions.length})
         </button>
         <button class=${`nav-btn ${tab === "resources" ? "active" : ""}`} onClick=${() => setTab("resources")}>
           Resource Review Queue
           ${overview?.pending_resources ? ` (${overview.pending_resources} pending)` : ""}
-        </button>
-        <button class=${`nav-btn ${tab === "mappings" ? "active" : ""}`} onClick=${() => setTab("mappings")}>
-          Question-Outcome Mappings (${questions.length})
         </button>
       </div>
 
@@ -1104,6 +1277,127 @@ function TeacherWorkspace({ token, onUnauthorized }) {
               </table>
             </div>
           </div>
+        </div>
+      `}
+
+      ${tab === "students" &&
+      html`
+        <div class="stack">
+          <div class="card">
+            <h2 style=${{ margin: "0 0 4px" }}>Student Test Performances</h2>
+            <p class="muted small" style=${{ margin: 0 }}>
+              View every registered student, their test scores over diagnostic and follow-up assessments, and their current concept mastery summary.
+            </p>
+          </div>
+
+          ${students.length === 0
+            ? html`<div class="card"><p class="muted">No students registered yet.</p></div>`
+            : html`
+                <div class="card">
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Student Name</th>
+                          <th>Tests Taken</th>
+                          <th>Latest Score</th>
+                          <th>Average Score</th>
+                          <th>Outcome Mastery</th>
+                          <th>Test History</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${students.map(
+                          (st) => html`
+                            <tr key=${st.student_id}>
+                              <td>
+                                <strong>${st.student_name}</strong>
+                                <div class="small muted">${st.student_email}</div>
+                              </td>
+                              <td>${st.assessments_count}</td>
+                              <td>
+                                ${st.latest_score_percent !== null
+                                  ? html`<strong>${st.latest_score_percent}%</strong>`
+                                  : html`<span class="muted">Not tested</span>`}
+                              </td>
+                              <td>
+                                ${st.average_score_percent !== null ? `${st.average_score_percent}%` : "—"}
+                              </td>
+                              <td>
+                                <div style=${{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                                  <span class="badge badge-strong">${st.strong_count} Strong</span>
+                                  <span class="badge badge-needs_improvement">${st.needs_improvement_count} Improve</span>
+                                  <span class="badge badge-not_understood">${st.not_understood_count} Gap</span>
+                                </div>
+                              </td>
+                              <td>
+                                <button
+                                  type="button"
+                                  class="btn btn-secondary btn-sm"
+                                  disabled=${st.assessments_count === 0}
+                                  onClick=${() =>
+                                    setExpandedStudentId((prev) => (prev === st.student_id ? null : st.student_id))
+                                  }
+                                >
+                                  ${expandedStudentId === st.student_id ? "Hide Tests" : "View Tests"}
+                                </button>
+                              </td>
+                            </tr>
+                          `
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              `}
+
+          ${expandedStudentId !== null &&
+          (() => {
+            const selected = students.find((s) => s.student_id === expandedStudentId);
+            if (!selected) return null;
+            return html`
+              <div class="card">
+                <div class="row-between" style=${{ marginBottom: "12px" }}>
+                  <div>
+                    <h3 style=${{ margin: 0 }}>${selected.student_name} — Performance Over Tests</h3>
+                    <div class="small muted">${selected.student_email} · ${selected.assessments_count} test(s) completed</div>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" onClick=${() => setExpandedStudentId(null)}>Close</button>
+                </div>
+                <div style=${{ marginBottom: "16px" }}>
+                  <${ScoreTrajectoryChart} history=${selected.assessments} />
+                </div>
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>Test Type</th>
+                        <th>Scope</th>
+                        <th>Score</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${selected.assessments.map(
+                        (a) => html`
+                          <tr key=${a.id}>
+                            <td>${formatDate(a.created_at)}</td>
+                            <td>
+                              <span class=${`badge ${a.assessment_type === "follow_up" ? "badge-approved" : "badge-neutral"}`}>
+                                ${a.assessment_type === "follow_up" ? "Follow-Up" : "Diagnostic"}
+                              </span>
+                            </td>
+                            <td>${a.topic_name}</td>
+                            <td><strong>${a.score_percent}%</strong> (${a.correct_count}/${a.total_questions})</td>
+                          </tr>
+                        `
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            `;
+          })()}
         </div>
       `}
 
@@ -1176,11 +1470,220 @@ function TeacherWorkspace({ token, onUnauthorized }) {
       html`
         <div class="stack">
           <div class="card">
-            <h2 style=${{ margin: "0 0 4px" }}>Question-to-Learning-Outcome Mapping Audit</h2>
-            <p class="muted small" style=${{ margin: 0 }}>
-              Verify that each diagnostic and follow-up question maps accurately to its assigned learning outcome, or flag and reassign mis-mapped items.
-            </p>
+            <div class="row-between">
+              <div>
+                <h2 style=${{ margin: "0 0 4px" }}>Question Bank, Generator & Outcome Mappings</h2>
+                <p class="muted small" style=${{ margin: 0 }}>
+                  Add new questions manually, generate fresh algebra questions per outcome, or audit existing question-to-outcome mappings.
+                </p>
+              </div>
+              <div style=${{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  class=${`btn btn-sm ${showAddForm ? "btn-primary" : "btn-secondary"}`}
+                  onClick=${() => { setShowAddForm((s) => !s); setShowGenerator(false); }}
+                >
+                  ${showAddForm ? "Close Manual Form" : "+ Add New Question"}
+                </button>
+                <button
+                  type="button"
+                  class=${`btn btn-sm ${showGenerator ? "btn-primary" : "btn-success"}`}
+                  onClick=${() => { setShowGenerator((s) => !s); setShowAddForm(false); }}
+                >
+                  ${showGenerator ? "Close Generator" : "Generate Questions"}
+                </button>
+              </div>
+            </div>
           </div>
+
+          ${showAddForm &&
+          html`
+            <form class="card" onSubmit=${handleCreateQuestion}>
+              <h3 style=${{ marginTop: 0 }}>Add a New Question</h3>
+              <div class="grid-2">
+                <div class="field">
+                  <label>Learning Outcome</label>
+                  <select class="select" value=${newOutcomeId} onChange=${(e) => setNewOutcomeId(e.target.value)}>
+                    ${outcomes.map((o) => html`<option key=${o.id} value=${String(o.id)}>${o.code} — ${o.title}</option>`)}
+                  </select>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Difficulty</label>
+                    <select class="select" value=${newDifficulty} onChange=${(e) => setNewDifficulty(e.target.value)}>
+                      <option value="foundational">Foundational</option>
+                      <option value="intermediate">Intermediate</option>
+                      <option value="advanced">Advanced</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Assessment Type</label>
+                    <select
+                      class="select"
+                      value=${newIsFollowUp ? "follow_up" : "diagnostic"}
+                      onChange=${(e) => setNewIsFollowUp(e.target.value === "follow_up")}
+                    >
+                      <option value="diagnostic">Diagnostic</option>
+                      <option value="follow_up">Follow-Up</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="field">
+                <label>Question Text</label>
+                <input
+                  class="input"
+                  required
+                  minLength="5"
+                  value=${newQuestionText}
+                  onInput=${(e) => setNewQuestionText(e.target.value)}
+                  placeholder="e.g. Solve for x: 4x - 5 = 19"
+                />
+              </div>
+
+              <div class="grid-2">
+                ${newOptions.map(
+                  (opt, idx) => html`
+                    <div class="field" key=${idx}>
+                      <label>Option ${String.fromCharCode(65 + idx)}</label>
+                      <input
+                        class="input"
+                        required=${idx < 2}
+                        value=${opt}
+                        onInput=${(e) =>
+                          setNewOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                        }
+                        placeholder=${`Choice ${String.fromCharCode(65 + idx)}`}
+                      />
+                    </div>
+                  `
+                )}
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label>Correct Answer Option</label>
+                  <select
+                    class="select"
+                    value=${String(newCorrectIdx)}
+                    onChange=${(e) => setNewCorrectIdx(Number(e.target.value))}
+                  >
+                    ${newOptions.map(
+                      (opt, idx) => html`
+                        <option key=${idx} value=${String(idx)}>
+                          Option ${String.fromCharCode(65 + idx)}${opt.trim() ? `: ${opt.trim()}` : ""}
+                        </option>
+                      `
+                    )}
+                  </select>
+                </div>
+                <div class="field">
+                  <label>Step-by-Step Explanation</label>
+                  <input
+                    class="input"
+                    value=${newExplanation}
+                    onInput=${(e) => setNewExplanation(e.target.value)}
+                    placeholder="Explain how to arrive at the correct answer..."
+                  />
+                </div>
+              </div>
+
+              <button type="submit" class="btn btn-primary" disabled=${busyAction}>
+                ${busyAction ? "Saving..." : "Save Question to Bank"}
+              </button>
+            </form>
+          `}
+
+          ${showGenerator &&
+          html`
+            <div class="card">
+              <h3 style=${{ marginTop: 0 }}>Generate New Algebra Questions</h3>
+              <p class="muted small" style=${{ marginTop: "-6px" }}>
+                Generates fresh practice/diagnostic items aligned to the selected learning outcome. Review the drafts below before saving them to the question bank.
+              </p>
+              <form onSubmit=${handleGenerateQuestions}>
+                <div class="grid-4">
+                  <div class="field">
+                    <label>Learning Outcome</label>
+                    <select class="select" value=${genOutcomeId} onChange=${(e) => setGenOutcomeId(e.target.value)}>
+                      ${outcomes.map((o) => html`<option key=${o.id} value=${String(o.id)}>${o.code} — ${o.title}</option>`)}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>How Many</label>
+                    <select class="select" value=${String(genCount)} onChange=${(e) => setGenCount(Number(e.target.value))}>
+                      ${[1, 2, 3, 4, 5].map((n) => html`<option key=${n} value=${String(n)}>${n} question(s)</option>`)}
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Difficulty</label>
+                    <select class="select" value=${genDifficulty} onChange=${(e) => setGenDifficulty(e.target.value)}>
+                      <option value="foundational">Foundational</option>
+                      <option value="intermediate">Intermediate</option>
+                      <option value="advanced">Advanced</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Assessment Type</label>
+                    <select
+                      class="select"
+                      value=${genIsFollowUp ? "follow_up" : "diagnostic"}
+                      onChange=${(e) => setGenIsFollowUp(e.target.value === "follow_up")}
+                    >
+                      <option value="diagnostic">Diagnostic</option>
+                      <option value="follow_up">Follow-Up</option>
+                    </select>
+                  </div>
+                </div>
+                <button type="submit" class="btn btn-success" disabled=${busyAction}>
+                  ${busyAction ? "Generating..." : "Generate Question Drafts"}
+                </button>
+              </form>
+
+              ${generatedDrafts.length > 0 &&
+              html`
+                <div class="stack" style=${{ marginTop: "18px", paddingTop: "16px", borderTop: "1px solid var(--border)" }}>
+                  <div class="row-between">
+                    <strong>Generated Drafts (${generatedDrafts.length})</strong>
+                    <button type="button" class="btn btn-primary btn-sm" disabled=${busyAction} onClick=${handleSaveAllGenerated}>
+                      Save All ${generatedDrafts.length} to Bank
+                    </button>
+                  </div>
+                  ${generatedDrafts.map(
+                    (d, idx) => html`
+                      <div key=${idx} style=${{ padding: "14px", border: "1px solid var(--border)", borderRadius: "10px", background: "#fcfdff" }}>
+                        <div class="row-between">
+                          <div>
+                            <span class="badge badge-neutral">${d.outcome_code}</span>
+                            <span class="badge badge-neutral" style=${{ marginLeft: "6px" }}>${d.is_follow_up ? "Follow-Up" : "Diagnostic"} · ${d.difficulty}</span>
+                            <span class="badge badge-approved" style=${{ marginLeft: "6px" }}>
+                              ${d.generator_source === "gemini" ? "Gemini AI" : "Algebra Engine"}
+                            </span>
+                          </div>
+                          <div style=${{ display: "flex", gap: "8px" }}>
+                            <button type="button" class="btn btn-success btn-sm" disabled=${busyAction} onClick=${() => handleSaveGeneratedDraft(idx)}>
+                              Save to Bank
+                            </button>
+                            <button
+                              type="button"
+                              class="btn btn-secondary btn-sm"
+                              onClick=${() => setGeneratedDrafts((prev) => prev.filter((_, i) => i !== idx))}
+                            >
+                              Discard
+                            </button>
+                          </div>
+                        </div>
+                        <h4 style=${{ margin: "10px 0 6px" }}>${d.question_text}</h4>
+                        <div class="small muted">Options: ${d.options.join(" | ")} · Correct: <strong>${d.correct_option}</strong></div>
+                        <div class="small muted" style=${{ marginTop: "4px" }}>Explanation: ${d.explanation}</div>
+                      </div>
+                    `
+                  )}
+                </div>
+              `}
+            </div>
+          `}
 
           ${questions.map((q) => {
             const draft = questionDrafts[q.id] || {};
