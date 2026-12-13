@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
-from backend.models import LearningOutcome, Question, Resource
+from backend.auth import create_access_token
+from backend.models import LearningOutcome, Question, Resource, User
 
 
 def _auth_header(token: str) -> dict[str, str]:
@@ -240,3 +241,36 @@ def test_teacher_review_resources_and_question_mappings(client):
 
     ov_flagged = test_client.get("/api/teacher/overview", headers=t_headers).json()
     assert ov_flagged["flagged_questions"] == 1
+
+
+def test_vercel_serverless_rehydrates_signed_token_user(client, monkeypatch):
+    test_client, _ = client
+
+    # Token minted on another serverless container for a user not yet in this container's /tmp DB
+    ghost_user = User(
+        id=999,
+        name="Cold Start Student",
+        email="coldstart@example.com",
+        role="student",
+        password_hash="unused",
+    )
+    token = create_access_token(ghost_user)
+    headers = _auth_header(token)
+
+    # Without VERCEL env, missing DB user returns 401 "User not found"
+    monkeypatch.delenv("VERCEL", raising=False)
+    missing_res = test_client.get("/api/auth/me", headers=headers)
+    assert missing_res.status_code == 401
+    assert missing_res.json()["detail"] == "User not found"
+
+    # With VERCEL=1 and no DATABASE_URL, verified token user is rehydrated across containers
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    me_res = test_client.get("/api/auth/me", headers=headers)
+    assert me_res.status_code == 200
+    assert me_res.json()["email"] == "coldstart@example.com"
+    assert me_res.json()["name"] == "Cold Start Student"
+
+    dash_res = test_client.get("/api/dashboard", headers=headers)
+    assert dash_res.status_code == 200
+    assert dash_res.json()["student_name"] == "Cold Start Student"

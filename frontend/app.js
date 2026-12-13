@@ -376,7 +376,7 @@ function AuthScreen({ onAuthenticated }) {
   `;
 }
 
-function StudentWorkspace({ token, user }) {
+function StudentWorkspace({ token, user, onUnauthorized }) {
   const [tab, setTab] = useState("dashboard");
   const [subjects, setSubjects] = useState([]);
   const [dashboard, setDashboard] = useState(null);
@@ -407,9 +407,13 @@ function StudentWorkspace({ token, user }) {
       setLearningPath(path);
       setHistory(hist);
     } catch (err) {
+      if (err.status === 401 && onUnauthorized) {
+        onUnauthorized();
+        return;
+      }
       setError(err.message);
     }
-  }, [token]);
+  }, [token, onUnauthorized]);
 
   useEffect(() => {
     loadStudentData();
@@ -927,7 +931,7 @@ function StudentWorkspace({ token, user }) {
   `;
 }
 
-function TeacherWorkspace({ token }) {
+function TeacherWorkspace({ token, onUnauthorized }) {
   const [tab, setTab] = useState("overview");
   const [overview, setOverview] = useState(null);
   const [questions, setQuestions] = useState([]);
@@ -958,9 +962,13 @@ function TeacherWorkspace({ token }) {
       }
       setOutcomes(flatOutcomes);
     } catch (err) {
+      if (err.status === 401 && onUnauthorized) {
+        onUnauthorized();
+        return;
+      }
       setError(err.message);
     }
-  }, [token]);
+  }, [token, onUnauthorized]);
 
   useEffect(() => {
     loadTeacherData();
@@ -1248,8 +1256,18 @@ function App() {
   const [user, setUser] = useState(null);
   const [bootstrapping, setBootstrapping] = useState(Boolean(localStorage.getItem(TOKEN_KEY)));
 
+  const handleLogout = useCallback(() => {
+    localStorage.removeItem(TOKEN_KEY);
+    setToken(null);
+    setUser(null);
+  }, []);
+
   useEffect(() => {
     if (!token) {
+      setBootstrapping(false);
+      return;
+    }
+    if (user) {
       setBootstrapping(false);
       return;
     }
@@ -1261,18 +1279,12 @@ function App() {
         setUser(null);
       })
       .finally(() => setBootstrapping(false));
-  }, [token]);
+  }, [token, user]);
 
   function handleAuthenticated(newToken, newUser) {
     localStorage.setItem(TOKEN_KEY, newToken);
     setToken(newToken);
     setUser(newUser);
-  }
-
-  function handleLogout() {
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-    setUser(null);
   }
 
   if (bootstrapping) {
@@ -1315,8 +1327,8 @@ function App() {
 
       <main class="main-content">
         ${user.role === "teacher"
-          ? html`<${TeacherWorkspace} token=${token} user=${user} />`
-          : html`<${StudentWorkspace} token=${token} user=${user} />`}
+          ? html`<${TeacherWorkspace} token=${token} user=${user} onUnauthorized=${handleLogout} />`
+          : html`<${StudentWorkspace} token=${token} user=${user} onUnauthorized=${handleLogout} />`}
       </main>
     </div>
   `;

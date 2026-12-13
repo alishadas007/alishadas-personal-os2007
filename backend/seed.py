@@ -6,6 +6,7 @@ import json
 import random
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.auth import hash_password
@@ -38,6 +39,14 @@ def seed_database(db: Session) -> None:
         _ensure_varied_option_positions(db)
         return
 
+    try:
+        _seed_initial_data(db)
+    except IntegrityError:
+        # Another serverless worker seeded concurrently on cold start.
+        db.rollback()
+
+
+def _seed_initial_data(db: Session) -> None:
     # Demo accounts for immediate validation (PRD Section 11)
     student = User(
         name="Aarav Sharma",

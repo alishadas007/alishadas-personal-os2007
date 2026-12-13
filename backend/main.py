@@ -22,7 +22,7 @@ from backend.auth import (
     verify_password,
 )
 from backend.config import FRONTEND_DIR
-from backend.database import Base, SessionLocal, engine, get_db
+from backend.database import ensure_db_initialized, get_db
 from backend.engine import (
     MASTERY_LABELS,
     build_learning_path,
@@ -75,9 +75,7 @@ from backend.seed import seed_database
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize database schema and seed initial Foundational Algebra curriculum."""
-    Base.metadata.create_all(bind=engine)
-    with SessionLocal() as db:
-        seed_database(db)
+    ensure_db_initialized()
     yield
 
 

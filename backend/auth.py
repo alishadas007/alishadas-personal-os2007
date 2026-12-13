@@ -6,11 +6,14 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.config import SECRET_KEY, TOKEN_TTL_SECONDS
@@ -43,11 +46,12 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def create_access_token(user: User) -> str:
-    """Create a signed HMAC-SHA256 token containing user ID, role, and expiration."""
+    """Create a signed HMAC-SHA256 token containing user ID, role, email, name, and expiration."""
     payload = {
         "sub": user.id,
         "role": user.role,
         "email": user.email,
+        "name": user.name,
         "exp": int(time.time()) + TOKEN_TTL_SECONDS,
     }
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -88,7 +92,34 @@ def get_current_user(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
 
     payload = decode_access_token(credentials.credentials)
-    user = db.get(User, int(payload["sub"]))
+    email = str(payload.get("email", "")).strip().lower()
+    user = db.scalar(select(User).where(User.email == email)) if email else None
+    if not user and payload.get("sub") is not None:
+        candidate = db.get(User, int(payload["sub"]))
+        if candidate and (not email or candidate.email == email):
+            user = candidate
+
+    # On Vercel without an external DATABASE_URL, each serverless container has its own
+    # ephemeral /tmp SQLite file. Rehydrate verified signed-token users so requests
+    # routed to a fresh container after sign-up/sign-in do not fail with "User not found".
+    if not user and email and os.getenv("VERCEL") and not os.getenv("DATABASE_URL"):
+        role = payload.get("role") if payload.get("role") in ("student", "teacher") else "student"
+        name = str(payload.get("name") or email.split("@", 1)[0]).strip() or "Learner"
+        rehydrated = User(
+            name=name,
+            email=email,
+            role=role,
+            password_hash=hash_password(secrets.token_urlsafe(24)),
+        )
+        db.add(rehydrated)
+        try:
+            db.commit()
+            db.refresh(rehydrated)
+            user = rehydrated
+        except IntegrityError:
+            db.rollback()
+            user = db.scalar(select(User).where(User.email == email))
+
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     return user
